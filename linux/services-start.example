@@ -1,0 +1,27 @@
+# ============================================================================
+# services-start.example
+#
+# Boot-hook snippet for ASUSWRT-style routers (append to
+# /jffs/scripts/services-start). It starts the watchdog daemon and registers
+# both cron entries.
+#
+# On routers `cru` entries live in tmpfs and are lost on reboot, so they have
+# to be re-registered every boot. That is why this block is idempotent
+# (`cru d` first) and runs unconditionally.
+#
+# Install:
+#   1. copy derp_home_watchdog.py and derp_home_daemon.sh to /jffs/MyScripts/
+#   2. append everything below the marker line to /jffs/scripts/services-start
+# ============================================================================
+
+# --------------------------- append from here ------------------------------
+
+# [derp-watchdog] home DERP region watchdog.
+# Failover runs on the resident daemon (2 s poll -> seconds to switch);
+# failback runs on the per-minute cron entry.
+/bin/sh /jffs/MyScripts/derp_home_daemon.sh --ensure
+cru d derp_home_wd 2>/dev/null
+cru a derp_home_wd "*/2 * * * * /bin/sh /jffs/MyScripts/derp_home_daemon.sh --ensure"
+cru d derp_home_return 2>/dev/null
+cru a derp_home_return "*/1 * * * * /opt/bin/python3 /jffs/MyScripts/derp_home_watchdog.py"
+logger -t services-start "derp-watchdog daemon + cron registered"

@@ -1,0 +1,11 @@
+# Normalise line endings on check-in
+* text=auto
+
+# These run on Linux / routers - they must stay LF
+*.sh      text eol=lf
+*.py      text eol=lf
+*.example text eol=lf
+
+# PowerShell and docs
+*.ps1     text eol=lf
+*.md      text eol=lf
