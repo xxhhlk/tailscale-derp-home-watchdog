@@ -1,12 +1,12 @@
 <#
 .SYNOPSIS
-    Register (or remove) the scheduled task that runs the DERP home watchdog
-    daemon on Windows.
+    Register (or remove) the scheduled task that keeps a watchdog daemon
+    running on Windows.
 
 .DESCRIPTION
-    Creates a task named "derp-watchdog" whose action is
+    Creates a task whose action is
 
-        pythonw.exe <InstallDir>\derp_home_daemon.py --ensure
+        pythonw.exe <InstallDir>\<DaemonFile> --ensure
 
     It uses TWO triggers on purpose:
 
@@ -17,6 +17,11 @@
     user is already logged on, which would silently leave the keep-alive dead.
     The time-based trigger is what actually keeps it running.
 
+    Works for either component in this repository; pick with -DaemonFile:
+
+      * derp_home_daemon.py  DERP home region watchdog  (default)
+      * ts_health_guard.py   Tailscale service self-heal guard
+
     Must be run from an elevated PowerShell session.
 
 .PARAMETER TaskName
@@ -24,6 +29,13 @@
 
 .PARAMETER InstallDir
     Folder holding the scripts. Default: C:\ProgramData\derp-watchdog
+
+.PARAMETER DaemonFile
+    Daemon script inside InstallDir. Default: derp_home_daemon.py
+
+.PARAMETER LogFile
+    Log file inside InstallDir, printed by the install summary.
+    Default: watchdog.log
 
 .PARAMETER Pythonw
     Full path to pythonw.exe. Auto-detected when omitted.
@@ -38,12 +50,19 @@
     powershell -ExecutionPolicy Bypass -File .\install-scheduled-task.ps1
 
 .EXAMPLE
+    powershell -ExecutionPolicy Bypass -File .\install-scheduled-task.ps1 `
+        -TaskName tailscale-guard -InstallDir C:\ProgramData\tailscale-guard `
+        -DaemonFile ts_health_guard.py -LogFile guard.log
+
+.EXAMPLE
     powershell -ExecutionPolicy Bypass -File .\install-scheduled-task.ps1 -Uninstall
 #>
 [CmdletBinding()]
 param(
     [string]$TaskName = 'derp-watchdog',
     [string]$InstallDir = 'C:\ProgramData\derp-watchdog',
+    [string]$DaemonFile = 'derp_home_daemon.py',
+    [string]$LogFile = 'watchdog.log',
     [string]$Pythonw = '',
     [int]$EnsureMinutes = 5,
     [switch]$Uninstall
@@ -93,7 +112,7 @@ if ($Uninstall) {
     return
 }
 
-$daemon = Join-Path $InstallDir 'derp_home_daemon.py'
+$daemon = Join-Path $InstallDir $DaemonFile
 if (-not (Test-Path $daemon)) {
     throw "Daemon not found: $daemon (copy the scripts there first)"
 }
@@ -126,4 +145,5 @@ Write-Host ("  keep-alive : every {0} min (plus at logon)" -f $EnsureMinutes)
 Write-Host ("  last run   : {0} (result {1})" -f $info.LastRunTime, $info.LastTaskResult)
 Write-Host ''
 Write-Host 'Verify with:'
-Write-Host ("  python `"{0}`"" -f (Join-Path $InstallDir 'derp_check.py'))
+Write-Host ("  log : {0}" -f (Join-Path $InstallDir $LogFile))
+Write-Host '  (README.md documents the diagnostic command for each component)'

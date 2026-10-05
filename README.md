@@ -13,6 +13,11 @@ Two implementations are included, both tested in production:
 | Linux / router (`linux/`) | resident daemon, 2 s poll | seconds | ~3 min |
 | Windows (`windows/`) | resident daemon, 3 s poll | ~15 s | ~3 min |
 
+Windows also ships a second, **independent** component,
+[`windows/ts_health_guard.py`](#windows-service-self-heal-guard), because the
+Windows *service* can wedge on its own — and while it is wedged this watchdog is
+blind (its status poll times out, so it never sees an alert).
+
 ---
 
 ## The problem
@@ -97,7 +102,8 @@ windows/
   derp_home_watchdog.py     same logic, Windows host adaptation
   derp_home_daemon.py       resident 3 s trigger, --ensure / single instance
   derp_check.py             one-shot diagnostic
-  install-scheduled-task.ps1  registers/removes the keep-alive scheduled task
+  ts_health_guard.py        service self-heal guard (separate concern, see below)
+  install-scheduled-task.ps1  registers/removes a keep-alive scheduled task
 ```
 
 ## Requirements
@@ -136,7 +142,8 @@ That is why the snippet is idempotent.
 ```powershell
 # 1. copy the scripts
 New-Item -ItemType Directory -Force C:\ProgramData\derp-watchdog
-Copy-Item windows\*.py C:\ProgramData\derp-watchdog\
+Copy-Item windows\derp_home_watchdog.py, windows\derp_home_daemon.py, `
+          windows\derp_check.py C:\ProgramData\derp-watchdog\
 
 # 2. edit PRIMARY / paths at the top of derp_home_watchdog.py
 
@@ -148,6 +155,8 @@ The task uses two triggers: `AtLogOn` (start promptly) and a time-based
 repetition every 5 minutes (keep-alive). **A task with only an `AtLogOn` trigger
 does not start its repetition while a user is already logged on**, which would
 leave the keep-alive dead — hence the second trigger.
+
+The same installer also sets up the service self-heal guard below.
 
 To remove it:
 
@@ -205,6 +214,82 @@ Then start it again and watch the failback (a few minutes later):
 
 Measured end to end: failover ~13–15 s (of which ~10 s is the client's own
 failure detection, which no watchdog can shorten), failback ~3 min.
+
+## Windows service self-heal guard
+
+`windows/ts_health_guard.py` — a second, **independent** component for Windows.
+It shares no state with the DERP watchdog, on purpose: when the client is wedged
+the DERP watchdog cannot see anything, so it cannot be the thing that rescues it.
+
+The Windows *service* can get stuck in `STOP_PENDING` while `tailscaled` is
+still alive but looping between start and shutdown:
+
+```
+localapi: [POST] /localapi/v0/start
+Start
+Switching ipn state NoState -> Starting
+[v1] authReconfig: skipping because in shutdown
+client connected / disconnected (DOMAIN\user)     <- many times per millisecond
+```
+
+The local API stops answering (`tailscale status` and `debug derp-map` both
+hang), the GUI shows "Connecting", and the service log floods at ~220 KB/s —
+930 MB for a single day in the observed incident, plus ~500 leaked UDP sockets.
+SCM's own "restart the service on failure" recovery does not help: the process
+never terminated, it just wedged.
+
+### Triggers
+
+Any one of these is enough:
+
+| # | Trigger | Threshold |
+| --- | --- | --- |
+| A | service reports `STOP_PENDING` for N consecutive polls | 4 polls (~20 s) |
+| B | `tailscale status --json --peers=false` **times out** | 3 in a row (~60 s) |
+| C | newest service log grows faster than | 30 MB/min |
+
+A *timeout* means wedged; a *fast non-zero exit* means the service is simply
+stopped and is not a fault — so a user who stopped Tailscale on purpose is never
+fought. A service that is `STOPPED` is left alone entirely.
+
+### Repair
+
+```
+taskkill /f /im tailscaled.exe     # a wedged process will not stop gracefully
+  -> SCM recovery restarts it (~1 s in practice); otherwise `sc start Tailscale`
+taskkill /f /im tailscale.exe      # leftover CLI children; the GUI is untouched
+  -> verify: service RUNNING and the local API no longer timing out
+```
+
+At most one repair per `COOLDOWN` (300 s). More than `ESCALATE_COUNT` (3)
+repairs inside `ESCALATE_WINDOW` (30 min) backs off to `ESCALATE_COOLDOWN`
+(30 min) and logs a `WARNING` — that is no longer a one-off and needs a human.
+
+### Install
+
+```powershell
+New-Item -ItemType Directory -Force C:\ProgramData\tailscale-guard
+Copy-Item windows\ts_health_guard.py C:\ProgramData\tailscale-guard\
+
+powershell -ExecutionPolicy Bypass -File windows\install-scheduled-task.ps1 `
+    -TaskName tailscale-guard `
+    -InstallDir C:\ProgramData\tailscale-guard `
+    -DaemonFile ts_health_guard.py `
+    -LogFile guard.log
+```
+
+### Verifying
+
+```powershell
+# decide without acting, prints HEALTHY or SUSPECT
+python C:\ProgramData\tailscale-guard\ts_health_guard.py --check
+
+# walk the full repair path once and report OK / FAILED
+python C:\ProgramData\tailscale-guard\ts_health_guard.py --selftest
+```
+
+`--selftest` completed in **23 s** end to end on the incident host, and the
+client came back to the primary region on its own afterwards.
 
 ## Notes and limitations
 
