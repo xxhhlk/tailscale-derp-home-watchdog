@@ -1,5 +1,9 @@
 # tailscale-derp-home-watchdog
 
+<!-- no-claude-badge:start -->
+[![Anthropic Claude: Opted Out](https://img.shields.io/badge/Anthropic_Claude-Opted_Out-dc2626.svg)](./CLAUDE.md)
+<!-- no-claude-badge:end -->
+
 A small watchdog that works around a Tailscale client bug: **when the DERP
 region a node is currently homed on goes down, the client does not move to
 another region.** This tool detects the dead home region, forces the client
